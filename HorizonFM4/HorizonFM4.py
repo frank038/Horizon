@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-VERSION = "0.9.64 beta"
+VERSION = "0.9.65 beta"
 FMNAME = "Horizon"
 FMSITE = "https://github.com/frank038/Horizon"
 
@@ -309,36 +309,59 @@ def add_file_sfx(file_name_dst):
         _file_exists = os.path.exists(file_name_dst)
     return file_name_dst
 
-def on_copy_file2(dest_path, ff, _overwrite):
+def on_copy_file2_OLD(dest_path, ff, _overwrite):
+    try:
+        if _overwrite == 0:
+            dest_path = add_file_sfx(dest_path)
+        _f = shutil.copy2(ff, dest_path, follow_symlinks=False)
+        if _f == dest_path:
+            return 1
+        else:
+            return -1
+            ret = True
+    except Exception as E:
+        return -1
+
+# _overwrite = 1 is overwrite - 0 is not overwrite
+def on_copy_file2(dest_path, ff, _overwrite, operation=None):
     global _errors
     try:
         if _overwrite == 0:
             dest_path = add_file_sfx(dest_path)
-        ret = False
-        _f = shutil.copy2(ff, dest_path, follow_symlinks=False)
-        if _f == dest_path:
-            ret = True
-        if ret == False:
-            _errors += "Error while copying {}\n".format(ff.get_path())
-            return _errors
-        return 1
+        #
+        def _callback(source_file, result):
+            global _errors
+            try:
+                success = source_file.copy_finish(result)
+                if success:
+                    if operation == "cut":
+                        os.unlink(ff)
+                elif not success:
+                    _errors += "{}: {}\n".format(_lang.GERROR, os.path.basename(ff)) 
+            except GLib.Error as E:
+                _errors += "{}: {}\n".format(_lang.GERROR, E.message) 
+        #
+        f_src = Gio.File.new_for_path(ff)
+        f_dest = Gio.File.new_for_path(dest_path)
+        if _overwrite == 1:
+            f_src.copy_async(f_dest, Gio.FileCopyFlags.OVERWRITE, GLib.PRIORITY_DEFAULT, None, None, _callback)
+        else:
+            f_src.copy_async(f_dest, Gio.FileCopyFlags.BACKUP, GLib.PRIORITY_DEFAULT, None, None, _callback)
     except Exception as E:
-        _errors += str(E)+"\n"
-        return _errors
+        _errors += "{}: {}\n".format(_lang.GERROR, str(E)) 
+    
 
 # make a shadow copy of a folder
-def on_copy_dir2(dest_path):
+def on_copy_dir2(dest_path, dest_path2, operation):
     global _errors
     try:
-        dest_path2 = add_file_sfx(dest_path)
-        shutil.copytree(dest_path, dest_path2)
-        return 1
+        shutil.copytree(dest_path, dest_path2, symlinks=True)
+        if operation == "cut":
+            shutil.rmtree(dest_path)
     except Exception as E:
         _errors += str(E)+"\n"
-        return _errors
     
 def on_walktree(root_path, _path, base_path_src, _overwrite):
-    #
     global _errors
     FULL_PATH_SRC = root_path
     BASE_PATH_SRC = base_path_src
@@ -353,6 +376,7 @@ def on_walktree(root_path, _path, base_path_src, _overwrite):
             os.mkdir(f_file_name, mode=0o755)
         except Exception as E:
             _errors += str(E)+"\n"
+            # stop everything
             return _errors
     #
     for f in os.listdir(_path):
@@ -362,7 +386,26 @@ def on_walktree(root_path, _path, base_path_src, _overwrite):
             # It's a directory, recurse into it
             if os.path.exists(pathname):
                 on_walktree(root_path, pathname, base_path_src, _overwrite)
-        elif stat.S_ISREG(mode):
+        elif stat.S_ISLNK(mode):
+            try:
+                link_to = os.readlink(pathname)
+                file_dst = pathname[len(BASE_PATH_SRC)+1:]
+                dest_path = os.path.join(FULL_PATH_SRC, file_dst)
+                if os.path.exists(dest_path):
+                    if _overwrite == 0:
+                        dest_path = add_link_sfx(dest_path)
+                        os.symlink(link_to, dest_path)
+                    else:
+                        tmp_name = add_link_sfx(dest_path)
+                        os.rename(dest_path, tmp_name)
+                        os.symlink(link_to, dest_path)
+                        os.unlink(tmp_name)
+                else:
+                    os.symlink(link_to, dest_path)
+            except Exception as E:
+                _errors += str(E)+"\n"
+        # elif stat.S_ISREG(mode):
+        else:
             # file to copy
             file_src = pathname
             # file destination
@@ -372,23 +415,11 @@ def on_walktree(root_path, _path, base_path_src, _overwrite):
             if _overwrite == 0:
                 dest_path = add_file_sfx(dest_path)
             #
-            ff = Gio.File.new_for_path(file_src)
             try:
-                ret = on_copy_file(dest_path, ff)
+                # on_copy_file(dest_path=None, ff=None, operation=None, _signal=None, _overwrite=None):
+                on_copy_file(dest_path, file_src, None, None, _overwrite)
             except GLib.Error as err:
                 _errors += err.message+"\n"
-        elif stat.S_ISLNK(mode):
-            try:
-                link_to = os.readlink(pathname)
-                file_dst = pathname[len(BASE_PATH_SRC)+1:]
-                dest_path = os.path.join(FULL_PATH_SRC, file_dst)
-                dest_path = add_link_sfx(dest_path)
-                os.symlink(link_to, dest_path)
-            except Exception as E:
-                _errors += str(E)+"\n"
-        else:
-            # Unknown file type
-            _errors += "Skipped unknown item: {}\n".format(pathname)
     if _errors == "":
         return 1
     else:
@@ -402,170 +433,66 @@ def on_copy_file(dest_path=None, ff=None, operation=None, _signal=None, _overwri
         if stat.S_ISDIR(mode):
             if _signal:
                 _signal.propList = ["PULSE_COPY",os.path.basename(ff)]
+            # the folder doesnt exist at destination
             if not os.path.exists(dest_path):
                 try:
-                    shutil.copytree(ff, dest_path)
+                    shutil.copytree(ff, dest_path, symlinks=True)
                     if operation == "cut":
                         shutil.rmtree(ff)
                 except Exception as E:
                     _errors += str(E)+"\n"
-                    return _errors
-                return 1
+            # there is a folder with the same name at destination
             else:
-                # make a copy of the same folder in the same directory
-                if operation == "cut":
-                    _errors += "Error {}: same folder.".format(os.path.basename(ff)) 
-                    return _errors
+                # it is the exactly same folder - make a copy
                 if dest_path == ff:
-                    ret = on_copy_dir2(dest_path)
-                    if ret != 1:
-                        return _errors
-                    return 1
-                #
-                ret = on_walktree(os.path.dirname(dest_path), ff, os.path.dirname(ff), _overwrite)
-                if ret != 1:
-                    return _errors
-                elif ret == 1:
-                    try:
-                        if operation == "cut":
+                    # make nothing with the cut operation
+                    if operation == "cut":
+                        _errors += "{} {}: {}\n".format(_lang.GERROR, os.path.basename(ff), _lang.FOLDERSAME) 
+                        return
+                    dest_path2 = add_file_sfx(dest_path)
+                    on_copy_dir2(dest_path, dest_path2, operation)
+                # same name folder in different parent folder - merge the folders and backup the files
+                else:
+                    on_walktree(os.path.dirname(dest_path), ff, os.path.dirname(ff), _overwrite)
+                    if operation == "cut":
+                        try:
                             shutil.rmtree(ff)
-                    except Exception as E:
-                        _errors += str(E)+"\n"
-                        return _errors
-                    return 1
-        elif stat.S_ISREG(mode):
+                        except Exception as E:
+                            _errors += str(E)+"\n"
+        elif stat.S_ISLNK(mode):
+            if _signal:
+                _signal.propList = ["PULSE_COPY",os.path.basename(ff)]
+            try:
+                link_to = os.readlink(ff)
+                if os.path.exists(dest_path):
+                    dest_path = add_link_sfx(dest_path)
+                f_src = Gio.File.new_for_path(dest_path)
+                def _callbackl(source_object, result, loperation):
+                    global _errors
+                    try:
+                        success = source_object.make_symbolic_link_finish(result)
+                        if success:
+                            if loperation == "cut":
+                                os.unlink(ff)
+                        if not success:
+                            _errors += "{}: {}\n".format(_lang.GERROR, os.path.basename(ff))
+                    except GLib.Error as E:
+                        _errors += "{}\n".format(E.message)
+                f_src.make_symbolic_link_async(link_to, GLib.PRIORITY_DEFAULT, None, _callbackl, operation)
+            except Exception as E:
+                _errors += str(E)+"\n"
+        else:
             if _signal:
                 _signal.propList = ["PULSE_COPY",os.path.basename(ff)]
             # 
-            # if not os.path.exists(dest_path):
-            ret = on_copy_file2(dest_path, ff, _overwrite)
-            if ret != 1:
-                _errors += "Error: {}".format(os.path.basename(ff))
-                return _errors
-            elif ret == 1:
-                try:
-                    if operation == "cut":
-                        os.unlink(ff)
-                except Exception as E:
-                    _errors += str(E)+"\n"
-                    return _errors
-                return 1
-            # else:
-                # # it is the same file, make a copy
-                # try:
-                    # if operation == "cut":
-                        # _errors += "Error {}: same file.".format(os.path.basename(ff)) 
-                        # return _errors
-                    # ret = on_copy_file2(dest_path, ff, _overwrite)
-                    # if ret != 1:
-                        # _errors += "Error: {}".format(os.path.basename(ff))
-                        # return _errors
-                # except Exception as E:
-                    # _errors += str(E)+"\n"
-                    # return _errors
-                # return 1
-        elif stat.S_ISLNK(mode):
-            _signal.propList = ["PULSE_COPY",os.path.basename(ff)]
-            if os.path.islink(dest_path) and os.path.exists(dest_path) == True:
-                pathname = ff
-                try:
-                    link_to = os.readlink(pathname)
-                    os.symlink(link_to, dest_path)
-                    if operation == "cut":
-                        os.unlink(ff)
-                    return 1
-                except Exception as E:
-                    _errors += str(E)+"\n"
-                    return _errors
-            else:
-                # it is the same file, make a copy
-                try:
-                    if operation == "cut":
-                        _errors += "Error {}: same file.".format(os.path.basename(ff)) 
-                        return _errors
-                    dest_path = add_link_sfx(dest_path)
-                    ret = on_copy_file2(dest_path, ff, _overwrite)
-                    if ret != 1:
-                        _errors += "Error: {}".format(os.path.basename(ff))
-                        return _errors
-                except Exception as E:
-                    _errors += str(E)+"\n"
-                    return _errors
-                return 1
-        else:
-            _signal.propList = ["PULSE_COPY",os.path.basename(ff)]
-            _errors += "Unknown or unsupported item: {}\n".format(ff)
-            return _errors
+            on_copy_file2(dest_path, ff, _overwrite, operation)
     except Exception as E:
-        _errors += "Error: {}".format(str(E))
-        
+        _errors += "{}: {}\n".format(_lang.GERROR, str(E))
 
-# class CopyThread(Thread):
-    # def __init__(self, path_source,_dest,_operation, _signal, _event, _overwrite):
-        # self.path_source = path_source
-        # self._dest = _dest
-        # self._operation = _operation
-        # self._signal = _signal
-        # self._event = _event
-        # self._overwrite = _overwrite
-        # self.run()
-        # 
-    # def run(self):
-        # for ff in self.path_source:
-            # if self._event.is_set():
-                # self._signal.propList = ["COPY_ABORT"]
-                # return
-            # dest_path = os.path.join(self._dest, os.path.basename(ff))
-            # on_copy_file(dest_path, ff, self._operation, self._signal, self._overwrite)
-            # time.sleep(0.01)
-        # #
-        # if _errors != "":
-            # self._signal.propList = ["COPY_ERROR"]
-        # else:
-            # self._signal.propList = ["COPY_DONE"]
-        
-# def copy_file_function2(path_source,_dest,_operation,_event,_signal,_object,_same_item,_overwrite):
-    # if "" in path_source:
-        # path_source.remove("")
-    # if "\x00" in path_source:
-        # path_source.remove("\x00")
-    # if _object != None:
-        # #
-        # num_items = len(path_source)
-        # #
-        # _event = Event()
-        # #
-        # def signal_threadslot_c(_signal,_param,num_items):
-            # _list = _signal.propList[0]
-            # if _list[0] == "PULSE_COPY":
-                # _prev_value = _CD.prog_bar.get_fraction()
-                # _next_value = float(_prev_value+(1/num_items))
-                # _signal.propList = ["COPYD",[_list[1],_next_value]]
-            # elif _list[0] == "COPY_DONE":
-                # _CD.close_btn.set_sensitive(True)
-                # _CD.cancel_btn.set_sensitive(False)
-                # _signal.propList = ["COPYD_DONE",[_lang.DONE]]
-            # elif _list[0] == "COPY_ERROR":
-                # _CD.close_btn.set_sensitive(True)
-                # _CD.cancel_btn.set_sensitive(False)
-                # _signal.propList = ["COPYD_ERROR",[_lang.DONEWITHERRORS]]
-                # _CD.error_set = 1
-            # elif _list[0] == "COPY_ABORT":
-                # _CD.close_btn.set_sensitive(True)
-                # _CD.cancel_btn.set_sensitive(False)
-                # _signal.propList = ["COPYD_ABORT",[_lang.ABORTEDBYUSER]]
-        # _signalc = SignalObject()
-        # _signalc.connect("notify::propList", signal_threadslot_c, num_items)
-        # _CD = CopyDialog(self_main, _signalc, _event)
-        # #
-        # _object = Thread(target=CopyThread, args=(path_source,_dest,_operation,_signalc,_event,_overwrite), daemon=True)
-        # _object.start()
-        # #
-        # _CD.present()
-        # #
-        # return _object
 
 def CopyThread2(_d):
+    global _errors
+    _errors = ""
     path_source,_dest,_operation,_signal,_event,_overwrite = _d
     for ff in path_source:
         if _event.is_set():
@@ -573,7 +500,6 @@ def CopyThread2(_d):
             return
         dest_path = os.path.join(_dest, os.path.basename(ff))
         on_copy_file(dest_path, ff, _operation, _signal, _overwrite)
-        time.sleep(0.01)
     #
     if _errors != "":
         _signal.propList = ["COPY_ERROR"]
@@ -602,30 +528,21 @@ def copy_file_function2(path_source,_dest,_operation,_event,_signal,_object,_sam
                 _CD.close_btn.set_sensitive(True)
                 _CD.cancel_btn.set_sensitive(False)
                 _signal.propList = ["COPYD_DONE",[_lang.DONE]]
-                # self_main.trigger_path_update(_dest)
             elif _list[0] == "COPY_ERROR":
                 _CD.close_btn.set_sensitive(True)
                 _CD.cancel_btn.set_sensitive(False)
                 _signal.propList = ["COPYD_ERROR",[_lang.DONEWITHERRORS]]
                 _CD.error_set = 1
-                # self_main.trigger_path_update(_dest)
             elif _list[0] == "COPY_ABORT":
                 _CD.close_btn.set_sensitive(True)
                 _CD.cancel_btn.set_sensitive(False)
                 _signal.propList = ["COPYD_ABORT",[_lang.ABORTEDBYUSER]]
-                # self_main.trigger_path_update(_dest)
         _signalc = SignalObject()
         _signalc.connect("notify::propList", signal_threadslot_c, num_items)
         _CD = CopyDialog(self_main, _signalc, _event)
         _CD.present(self_main)
         #
-        # _object = Thread(target=CopyThread, args=(path_source,_dest,_operation,_signalc,_event,_overwrite), daemon=True)
-        # _object.start()
-        ########
         _object = GLib.Thread.new(None, CopyThread2, (path_source,_dest,_operation,_signalc,_event,_overwrite))
-        #######
-        #
-        # _CD.present(self_main)
         #
         return _object
 
@@ -731,7 +648,6 @@ class ItemBox(Gtk.Box):
         #
         self.set_orientation(Gtk.Orientation.VERTICAL)
         self.set_spacing(BOX_INTERNAL_SPACING)
-        # self.set_size_request(BOX_SIZE_W,BOX_SIZE_H)
         self.set_size_request(max(BOX_SIZE_W, ICON_SIZE+LINK_ICON_SIZE*2),BOX_SIZE_H)
         #
         icon = Gtk.Image.new()
@@ -1007,64 +923,7 @@ class ItemBox(Gtk.Box):
         # notify the main program
         self._parent.is_inside = False
         return True
-    
-    
-# class DeleteThread(Thread):
-    # def __init__(self, path_source, _signal, _event):
-        # self.path_source = path_source
-        # self._signal = _signal
-        # self._event = _event
-        # self.run()
-        # 
-    # def run(self):
-        # global _errors
-        # for ff in self.path_source:
-            # time.sleep(0.01)
-            # if self._event.is_set():
-                # self._signal.propList = ["DELETE_ABORT"]
-                # return
-            # #
-            # self._signal.propList = ["PULSE_COPY",os.path.basename(ff)]
-            # mode = os.lstat(ff).st_mode
-            # if stat.S_ISDIR(mode):
-                # try:
-                    # shutil.rmtree(ff)
-                # except Exception as E:
-                    # _errors += str(E)
-            # elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
-                # try:
-                    # os.unlink(ff)
-                # except Exception as E:
-                    # _errors += str(E)
-            # else:
-                # _errors += "{}: {}".format(FILENOTSUPPORTED, os.path.basename(ff))
-        # #
-        # if _errors != "":
-            # self._signal.propList = ["DELETE_ERROR"]
-        # else:
-            # self._signal.propList = ["DELETE_DONE"]
 
-# class OWD(Gtk.AppChooserDialog):
-    # def __init__(self, _parent, _file):
-        # super().__init__()
-        # self._parent = _parent
-        # self._file = _file
-        # #
-        # self.set_transient_for(self._parent)
-        # self.set_modal(True)
-        # self.set_destroy_with_parent(True)
-        # self.set_size_request(-1, 400)
-        # # vertical box
-        # self.main_box = self.get_content_area()
-        # #
-        # self.box2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        # self.box2.set_hexpand(True)
-        # self.main_box.append(self.box2)
-        # #
-        # lbl = Gtk.Label(label="ciao")
-        # self.box2.append(lbl)
-        # #
-        # self.present()
 
 class WinPopover(Gtk.PopoverMenu):
     # parent: window - widget: box or scrollwindow - type: 1 one item - >1 more than one item - -99 background
@@ -1096,6 +955,11 @@ class WinPopover(Gtk.PopoverMenu):
                 action_group.add_action(button_oftab)
         
         if self._type == -99:
+            # duplicate the view
+            self.file_menu.append(_lang.DUPLICATEFOLDER, 'win.DuplicateFolder')
+            button_df = Gio.SimpleAction(name="DuplicateFolder", parameter_type=None, enabled=True)
+            button_df.connect("activate", self.on_duplicate_folder)
+            action_group.add_action(button_df)
             # new folder
             self.file_menu.append(_lang.NEWFOLDER, 'win.NewFolder')
             button_nf = Gio.SimpleAction(name="NewFolder", parameter_type=None, enabled=True)
@@ -1344,10 +1208,18 @@ class WinPopover(Gtk.PopoverMenu):
         sw.grid1.grab_focus()
         if sw != None:
             idx_current_page = self._parent._parent._notebook.get_current_page()
-            # idx = self._parent._parent._notebook.append_page(sw, sw.tab_label)
             idx = self._parent._parent._notebook.insert_page(sw, sw.tab_label, idx_current_page+1)
             self._parent._parent._notebook.set_tab_reorderable(sw, True)
             self._parent._parent._notebook.set_current_page(idx)
+        
+    def on_duplicate_folder(self, action, param):
+        idx_current_page = self._parent._notebook.get_current_page()
+        curr_page = self._parent._notebook.get_nth_page(idx_current_page)
+        curr_path = curr_page._path
+        sw = ScrolWin(curr_path, self._parent)
+        idx = self._parent._notebook.insert_page(sw, sw.tab_label, idx_current_page+1)
+        self._parent._notebook.set_tab_reorderable(sw, True)
+        self._parent._notebook.set_current_page(idx)
         
     def on_new_folder(self, action, param):
         WD = RenDialog(self_main, 2, _lang.CHOOSENEWNAME, self._path)
@@ -1373,12 +1245,6 @@ class WinPopover(Gtk.PopoverMenu):
     
     def on_openwith(self, action, param, _file):
         on_choose_app(self._path, _file)
-    
-    # def on_terminal(self, action, param, _path):
-        # try:
-            # subprocess.run([TERMINAL, "{}{}".format(TERMINAL_ARG,_path)])
-        # except Exception as E:
-            # AlDial(self_main, str(E))
     
     def on_script(self, action, param, _script):
         self.popdown()
@@ -1448,7 +1314,6 @@ class WinPopover(Gtk.PopoverMenu):
         if len(self._parent.SELECTED_WIDGET) == 1:
             _item = self._parent.SELECTED_WIDGET[0]
             WD = RenDialog(self_main, 1, _lang.CHOOSENEWNAME, _item)
-        
     
     def on_remove(self, action, param):
         self.popdown()
@@ -1502,16 +1367,22 @@ class WinPopover(Gtk.PopoverMenu):
             _CD = CopyDialog(self_main, _signald, _eventd)
             _CD.present(self_main)
             #
-            # _object = Thread(target=DeleteThread, args=(LIST_SELECTED,_signald,_eventd), daemon=True)
-            # _object.start()
-            #
             _object = GLib.Thread.new(None, self.DeleteThread2, (LIST_SELECTED,_signald,_eventd))
-            #
-            # _CD.present(self_main)
     
     def DeleteThread2(self, _d):
         path_source, _signal, _event = _d
         global _errors
+        #
+        def _callback(source_object, res, data):
+            global _errors
+            try:
+                _data = source_object.delete_finish(res)
+            except GLib.Error as E:
+                _errors += E.message+"\n"
+                return
+            if _data == False:
+                _errors += "Error while deleting {}\n".format(data[0])
+        #
         for ff in path_source:
             time.sleep(0.01)
             if _event.is_set():
@@ -1522,34 +1393,57 @@ class WinPopover(Gtk.PopoverMenu):
             mode = os.lstat(ff).st_mode
             if stat.S_ISDIR(mode):
                 try:
-                    shutil.rmtree(ff)
-                except Exception as E:
-                    _errors += str(E)
-            elif stat.S_ISREG(mode) or stat.S_ISLNK(mode):
-                try:
-                    os.unlink(ff)
+                    def walktree(ff):
+                        for f in os.listdir(ff):
+                            pathname = os.path.join(ff, f)
+                            mode = os.lstat(pathname).st_mode
+                            if stat.S_ISDIR(mode):
+                                ret = GLib.rmdir(pathname)
+                                if ret == -1 or os.path.exists(pathname):
+                                    walktree(pathname)
+                            elif stat.S_ISREG(mode):
+                                ret = GLib.remove(pathname)
+                                if ret == -1:
+                                    _errors += "Error while deleting {}\n".format(pathname)
+                            else:
+                                ret = GLib.remove(pathname)
+                                if ret == -1:
+                                    _errors += "Error while deleting {}\n".format(pathname)
+                            GLib.remove(pathname)
+                    walktree(ff)
+                    ### remove the empty directory
+                    def _callbackd(source_object, res, data):
+                        global _errors
+                        try:
+                            _data = source_object.delete_finish(res)
+                        except GLib.Error as E:
+                            if E.code == Gio.IOErrorEnum.NOT_EMPTY:
+                                walktree(data[0])
+                            return
+                        if _data == False:
+                            _errors += "Error while deleting {}\n".format(data[0])
+                    _f = Gio.File.new_for_path(ff)
+                    try:
+                        _f.delete_async(GLib.PRIORITY_DEFAULT,None,_callbackd,[ff, 1])
+                    except GLib.Error as E:
+                        _errors += E.message
                 except Exception as E:
                     _errors += str(E)
             else:
-                _errors += "{}: {}".format(FILENOTSUPPORTED, os.path.basename(ff))
+                try:
+                    _f = Gio.File.new_for_path(ff)
+                    try:
+                        _f.delete_async(GLib.PRIORITY_DEFAULT,None,_callback,[ff, 0])
+                    except GLib.Error as E:
+                        _errors += E.message
+                except Exception as E:
+                    _errors += str(E)
         #
         if _errors != "":
             _signal.propList = ["DELETE_ERROR"]
         else:
             _signal.propList = ["DELETE_DONE"]
         return
-    
-    # def on_trash(self, action, param, _a=None, _b=None):
-        # # only home
-        # can_trash = 0
-        # if len(self._parent.SELECTED_ITEMS) > 0:
-            # if self._path[0:len(_HOME)] == _HOME:
-                # can_trash = 1
-        # if can_trash:
-            # ITEMS_TO_TRASH = []
-            # for el in self._parent.SELECTED_ITEMS:
-                # ITEMS_TO_TRASH.append(os.path.join(self._path, el))
-            # TrashModule(ITEMS_TO_TRASH)
     
     def on_paste(self, action, param):
         self.popdown()
@@ -1670,12 +1564,12 @@ class PropertyDialog(Adw.Dialog):
                 type_lbl = Gtk.Label.new()
                 prop_box.append(type_lbl)
                 if gfile.get_is_symlink():
+                    link_to = os.readlink(self.file_path)
                     type_lbl.set_label("<i>"+_lang.ITEMTYPE+"</i> "+_lang.LINKTYPE)
                     type_lbl.set_use_markup(True)
                     type_lbl.set_wrap(True)
                     type_lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
                     type_lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
-                    link_to = os.readlink(self.file_path)
                     link_lbl = Gtk.Label(label="("+link_to+")")
                     link_lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
                     prop_box.append(link_lbl)
@@ -1744,9 +1638,15 @@ class PropertyDialog(Adw.Dialog):
                 #
                 box_frame1.append(creation_box)
                 #
+                has_not_stat = 0
+                try:
+                    file_stat = os.stat(self.file_path)
+                except:
+                    has_not_stat = 1
+                #
                 is_executable = os.access(self.file_path, os.X_OK)
                 # executable or accessible checkbox
-                if stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+                if stat.S_ISREG(mode) or (stat.S_ISLNK(mode) and has_not_stat == 0):
                     self.chk_exec = Gtk.CheckButton.new_with_label(_lang.FILE_EXECUTABLE)
                     prop_box.append(self.chk_exec)
                     self.chk_exec.set_active(is_executable)
@@ -1758,59 +1658,59 @@ class PropertyDialog(Adw.Dialog):
                     self.chk_exec.connect("toggled", self.on_chk_exec)
                 #
                 # PERMISSIONS
-                file_stat = os.stat(self.file_path)
-                file_mode = file_stat.st_mode
-                file_perm = oct(file_mode & 0o777)[-3:]
-                user_perm = file_perm[0]
-                group_perm = file_perm[1]
-                other_perm = file_perm[2]
-                #
-                _frame2 = Gtk.Frame.new(label=None)
-                prop_box.append(_frame2)
-                box_frame2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-                _frame2.set_child(box_frame2)
-                # recursive option if folder
-                if stat.S_ISDIR(mode):
-                    self.chk_recursive = Gtk.CheckButton.new_with_label(_lang.FOLDER_RECURSIVE)
-                    box_frame2.append(self.chk_recursive)
-                #
-                boxuser = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0) 
-                box_frame2.append(boxuser)
-                path = Path(self.file_path)
-                owner = path.owner()
-                user_lbl = Gtk.Label(label=owner)
-                user_lbl.set_hexpand(True)
-                user_lbl.props.halign = Gtk.Align.START
-                boxuser.append(user_lbl)
-                self.dd_user = Gtk.DropDown.new_from_strings([_lang.PROPREADWRITE,_lang.PROPREAD,_lang.PROPWRITE,_lang.PROPFORBIDDEN])
-                self.dd_user.props.halign = Gtk.Align.END
-                self.on_dropdown_select(self.dd_user, user_perm)
-                boxuser.append(self.dd_user)
-                self.dd_user.connect("notify::selected", self.on_dropdown_changed)
-                #
-                boxgroup = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0) 
-                box_frame2.append(boxgroup)
-                group_lbl = Gtk.Label(label=_lang.ISGROUP)
-                group_lbl.set_hexpand(True)
-                group_lbl.props.halign = Gtk.Align.START
-                boxgroup.append(group_lbl)
-                self.dd_group = Gtk.DropDown.new_from_strings([_lang.PROPREADWRITE,_lang.PROPREAD,_lang.PROPWRITE,_lang.PROPFORBIDDEN])
-                self.dd_group.props.halign = Gtk.Align.END
-                self.on_dropdown_select(self.dd_group, group_perm)
-                boxgroup.append(self.dd_group)
-                self.dd_group.connect("notify::selected", self.on_dropdown_changed)
-                #
-                boxother = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0) 
-                box_frame2.append(boxother)
-                other_lbl = Gtk.Label(label=_lang.ISOTHER)
-                other_lbl.set_hexpand(True)
-                other_lbl.props.halign = Gtk.Align.START
-                boxother.append(other_lbl)
-                self.dd_other = Gtk.DropDown.new_from_strings([_lang.PROPREADWRITE,_lang.PROPREAD,_lang.PROPWRITE,_lang.PROPFORBIDDEN])
-                self.dd_other.props.halign = Gtk.Align.END
-                self.on_dropdown_select(self.dd_other, other_perm)
-                boxother.append(self.dd_other)
-                self.dd_other.connect("notify::selected", self.on_dropdown_changed)
+                if has_not_stat == 0:
+                    file_mode = file_stat.st_mode
+                    file_perm = oct(file_mode & 0o777)[-3:]
+                    user_perm = file_perm[0]
+                    group_perm = file_perm[1]
+                    other_perm = file_perm[2]
+                    #
+                    _frame2 = Gtk.Frame.new(label=None)
+                    prop_box.append(_frame2)
+                    box_frame2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                    _frame2.set_child(box_frame2)
+                    # recursive option if folder
+                    if stat.S_ISDIR(mode):
+                        self.chk_recursive = Gtk.CheckButton.new_with_label(_lang.FOLDER_RECURSIVE)
+                        box_frame2.append(self.chk_recursive)
+                    #
+                    boxuser = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0) 
+                    box_frame2.append(boxuser)
+                    path = Path(self.file_path)
+                    owner = path.owner()
+                    user_lbl = Gtk.Label(label=owner)
+                    user_lbl.set_hexpand(True)
+                    user_lbl.props.halign = Gtk.Align.START
+                    boxuser.append(user_lbl)
+                    self.dd_user = Gtk.DropDown.new_from_strings([_lang.PROPREADWRITE,_lang.PROPREAD,_lang.PROPWRITE,_lang.PROPFORBIDDEN])
+                    self.dd_user.props.halign = Gtk.Align.END
+                    self.on_dropdown_select(self.dd_user, user_perm)
+                    boxuser.append(self.dd_user)
+                    self.dd_user.connect("notify::selected", self.on_dropdown_changed)
+                    #
+                    boxgroup = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0) 
+                    box_frame2.append(boxgroup)
+                    group_lbl = Gtk.Label(label=_lang.ISGROUP)
+                    group_lbl.set_hexpand(True)
+                    group_lbl.props.halign = Gtk.Align.START
+                    boxgroup.append(group_lbl)
+                    self.dd_group = Gtk.DropDown.new_from_strings([_lang.PROPREADWRITE,_lang.PROPREAD,_lang.PROPWRITE,_lang.PROPFORBIDDEN])
+                    self.dd_group.props.halign = Gtk.Align.END
+                    self.on_dropdown_select(self.dd_group, group_perm)
+                    boxgroup.append(self.dd_group)
+                    self.dd_group.connect("notify::selected", self.on_dropdown_changed)
+                    #
+                    boxother = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0) 
+                    box_frame2.append(boxother)
+                    other_lbl = Gtk.Label(label=_lang.ISOTHER)
+                    other_lbl.set_hexpand(True)
+                    other_lbl.props.halign = Gtk.Align.START
+                    boxother.append(other_lbl)
+                    self.dd_other = Gtk.DropDown.new_from_strings([_lang.PROPREADWRITE,_lang.PROPREAD,_lang.PROPWRITE,_lang.PROPFORBIDDEN])
+                    self.dd_other.props.halign = Gtk.Align.END
+                    self.on_dropdown_select(self.dd_other, other_perm)
+                    boxother.append(self.dd_other)
+                    self.dd_other.connect("notify::selected", self.on_dropdown_changed)
                 #
                 self.headerbar.pack_start(self.apply_btn)
             # more than one item selected
@@ -2118,7 +2018,6 @@ class PropertyDialog(Adw.Dialog):
         self.exec_is_changed = True
         
     def on_close(self, w):
-        # self.destroy()
         if isinstance(self._parent._parent, MainWindow):
             self._parent._parent.grab_focus()
         elif isinstance(self._parent._parent, ScrolWin):
@@ -3254,7 +3153,6 @@ class MainWindow(Adw.ApplicationWindow):
             idx = self._notebook.append_page(sw, sw.tab_label)
             self._notebook.set_tab_reorderable(sw, True)
             self._notebook.set_current_page(idx)
-            # self.trigger_path_update("/")
     
     # open a new tab at the starting directory
     def on_new_tab(self, w):
@@ -3263,8 +3161,6 @@ class MainWindow(Adw.ApplicationWindow):
             idx = self._notebook.append_page(sw, sw.tab_label)
             self._notebook.set_tab_reorderable(sw, True)
             self._notebook.set_current_page(idx)
-            # # useless
-            # self.trigger_path_update(self.home_path)
     
     # set the new path to the current page
     def on_notebook_new_path(self, _path):
@@ -3486,11 +3382,6 @@ class MainWindow(Adw.ApplicationWindow):
         
     def on_chk_exec(self, _c):
         self.exec_is_changed = True
-        
-    # def on_close(self, w):
-        # self.prop_dlg.destroy()
-    
-    
     
 ######### PATH BAR
     def on_folder_navigated_OLD(self, target_path):
@@ -3515,7 +3406,6 @@ class MainWindow(Adw.ApplicationWindow):
                 break
         if n_item_found > -1:
             _sw.grid1.scroll_to(n_item_found, Gtk.ListScrollFlags.SELECT, None)
-        
     
     def trigger_path_update(self, new_path, old_path=None):
         self.path_bar.set_path(new_path)
@@ -3545,9 +3435,6 @@ class MainWindow(Adw.ApplicationWindow):
     
     def on_settings_action(self, action=None, param=None):
         WinSettings(self_main)
-    
-    # def on_changed(self, text):
-        # print('changed to: ',text.get_text())
 
 
 class PathBar(Gtk.ScrolledWindow):
@@ -4003,6 +3890,8 @@ class ScrolWin(Gtk.ScrolledWindow):
                     if _fi.get_file_type() == Gio.FileType.DIRECTORY:
                         new_path = os.path.join(self._path, _fi.get_name())
                         if os.access(new_path, os.R_OK) and os.access(new_path, os.X_OK):
+                            self.SELECTED_ITEMS = []
+                            self.SELECTED_WIDGET = []
                             self._parent.trigger_path_update(new_path)
                             self._path = new_path
                             self._parent.set_title(self._path)
@@ -4084,6 +3973,9 @@ class ScrolWin(Gtk.ScrolledWindow):
         ##########
         self.grid1.set_factory(factory)
         self._model = self.grid1.get_model()
+        def on_selection_changed(selection_model, position, n_items):
+            self.grid1.grab_focus()
+        self._model.connect("selection-changed", on_selection_changed)
         #####
         # notification from an item the pointer is in
         self.is_inside = False
@@ -4199,13 +4091,6 @@ class ScrolWin(Gtk.ScrolledWindow):
     def f_setup(self, fact, item):
         box = ItemBox(self, item)
         item.set_child(box)
-        ######
-        # _ol = Gtk.Overlay.new()
-        # _ol.set_hexpand(True)
-        # _ol.set_vexpand(True)
-        # _ol.set_child(box)
-        # item.set_child(_ol)
-        # _ol.box = box
         self.NUM_MOD_ITEMS += 1
     
     def f_bind(self, _f, item):
@@ -4462,44 +4347,6 @@ class ScrolWin(Gtk.ScrolledWindow):
         self.shift_pressed = 0
         self.escape_pressed = 0
     
-    def on_drag_prepare(self, ctrl, _x, _y, data=None):
-        self.dragging_prepare = 1
-        #
-        SELECTED_ITEMS = []
-        _data = ""
-        _mod = self.grid1.get_model()
-        # get selected
-        _n_items = _mod.get_n_items()
-        for i in range(_n_items):
-            if _mod.is_selected(i):
-                # gfileinfo
-                _fi = _mod.get_item(i)
-                full_path = os.path.join(self._path,_fi.get_name())
-                _fg = Gio.File.new_for_path(full_path)
-                file_uri = _fg.get_uri()
-                SELECTED_ITEMS.append(file_uri)
-                _data += (file_uri+"\n")
-        if len(SELECTED_ITEMS) == 0:
-            return None
-        _data = _data[:-1]+"\r\n"
-        #
-        if self.shift_pressed == 1:
-            ctrl.set_actions(Gdk.DragAction.MOVE)
-        elif self.shift_pressed == 0:
-            ctrl.set_actions(Gdk.DragAction.COPY)
-        
-        gbytes = GLib.Bytes.new(bytes(_data, 'utf-8'))
-        _atom = "text/uri-list"
-        content = Gdk.ContentProvider.new_for_bytes(_atom, gbytes)
-        return content
-    
-    def on_drag_begin(self, ctrl, drag):
-        self.drag_begin = 1
-    
-    def on_drag_end(self, ctrl, drag, data=None):
-        self.dragging_prepare = 0
-        self.drag_begin = 0
-    
     # dropping items in this program
     # _source: [__gi__.GLocalFile] - _dest: "destination_directory" - _operation: copy cut
     def on_copy_cup_operation(self,_source,_dest,_operation):
@@ -4527,7 +4374,7 @@ class ScrolWin(Gtk.ScrolledWindow):
             ##########
             # exactly the same directory
             if os.path.dirname(files[0].get_path()) == self._path:
-                AlDial(self_main, _lang.SAMEITEMEXIST)
+                # AlDial(self_main, _lang.SAMEITEMEXIST)
                 return
             self.on_copy_cup_operation(files,self._path,_operation)
             return
@@ -4650,9 +4497,22 @@ class RestoreTrash():
             if ret:
                 file_full_path = self.setNewname(file_full_path)
             try:
-                shutil.move(os.path.join(self.Tfiles, fake_name), file_full_path)
+                # shutil.move(os.path.join(self.Tfiles, fake_name), file_full_path)
                 fake_path = os.path.join(self.Tinfo, fake_name+".trashinfo")
-                os.unlink(fake_path)
+                # os.unlink(fake_path)
+                def _callback(source_file, result):
+                    try:
+                        success = source_file.move_finish(result)
+                        if success:
+                            os.unlink(fake_path)
+                        else:
+                            return "{}: {}".format(os.path.basename(_lang.GERROR, os.path.basename(source_file.get_path())))
+                    except GLib.Error as E:
+                        return "{}: {}".format(os.path.basename(_lang.GERROR, os.path.basename(source_file.get_path())))
+                #
+                f_src = Gio.File.new_for_path(os.path.join(self.Tfiles, fake_name))
+                f_dest = Gio.File.new_for_path(file_full_path)
+                f_src.move_async(f_dest, Gio.FileCopyFlags.NONE, GLib.PRIORITY_DEFAULT, None, None, _callback)
             except Exception as E:
                 return str(E)
             return [1,-1]
@@ -4840,6 +4700,15 @@ class TrashModule():
         GLib.Thread.new(None, self.Tcan_trash2, list_items)
         
     def Tcan_trash2(self, list_items):
+        terrors = ""
+        def _callback(source_file, result):
+            try:
+                success = source_file.move_finish(result)
+                if not success:
+                    terrors += "{}\n".format(os.path.basename(source_file.get_path()))
+            except GLib.Error as E:
+                terrors += "{}\n".format(os.path.basename(os.path.basename(source_file.get_path())))
+        #
         for item_path in list_items:
             item = os.path.basename(item_path)
             tnow = datetime.datetime.now()
@@ -4856,15 +4725,23 @@ class TrashModule():
                     item = basename+"."+str(i)+suffix
             #
             try:
-                shutil.move(item_path, os.path.join(self.Tfiles, item))
+                # shutil.move(item_path, os.path.join(self.Tfiles, item))
+                #
+                f_src = Gio.File.new_for_path(item_path)
+                f_dest = Gio.File.new_for_path(os.path.join(self.Tfiles, item))
+                f_src.move_async(f_dest, Gio.FileCopyFlags.NONE, GLib.PRIORITY_DEFAULT, None, None, _callback)
             except Exception as E:
-                AlDial(self_main, str(E))
+                # AlDial(self_main, str(E))
+                terrors += os.path.basename(item_path)+"\n"
                 continue
             ifile = open(os.path.join(self.Tinfo, "{}.trashinfo".format(item)),"w")
             ifile.write("[Trash Info]\n")
             ifile.write("Path={}\n".format(item_uri))
             ifile.write("DeletionDate={}\n".format(del_time))
             ifile.close()
+        #
+        if terrors != "":
+            AlDial(self_main, _lang.DONEERRORS)
 
 ################## END TRASHCAN ###############
 
