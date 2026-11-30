@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-VERSION = "0.9.65 beta"
+VERSION = "0.9.66 beta"
 FMNAME = "Horizon"
 FMSITE = "https://github.com/frank038/Horizon"
 
@@ -976,12 +976,23 @@ class WinPopover(Gtk.PopoverMenu):
             doc_dir = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_TEMPLATES)
             def on_new_file(action, param, _d, ff):
                 try:
-                    dest_path = os.path.join(self._path, _d)
-                    ret = on_copy_file2(dest_path, ff, 0)
-                    if isinstance(ret, str):
+                    # dest_path = os.path.join(self._path, _d)
+                    # ret = on_copy_file2(dest_path, ff, 0)
+                    # if isinstance(ret, str):
+                        # global _errors
+                        # AlDial(self_main, str(E))
+                        # _errors = ""
+                    ###
+                    f_src = Gio.File.new_for_path(ff)
+                    f_dest = Gio.File.new_for_path(os.path.join(self._path, _d))
+                    def _callback(obj, res):
                         global _errors
-                        AlDial(self_main, str(E))
                         _errors = ""
+                        try:
+                            ret = obj.copy_finish(res)
+                        except:
+                            pass
+                    f_src.copy_async(f_dest, Gio.FileCopyFlags.BACKUP, 0, None, None, _callback)
                 except Exception as E:
                     AlDial(self_main, str(E))
             #
@@ -1337,8 +1348,8 @@ class WinPopover(Gtk.PopoverMenu):
                 f_info = model.get_item(i)
                 f_name = f_info.get_name()
                 ff = os.path.join(self._parent._path, f_name)
-                if os.path.exists(ff):
-                    LIST_SELECTED.append(ff)
+                # if os.path.exists(ff):
+                LIST_SELECTED.append(ff)
         if len(LIST_SELECTED) > 0:
             num_items = len(LIST_SELECTED)
             _eventd = Event()
@@ -1426,7 +1437,7 @@ class WinPopover(Gtk.PopoverMenu):
                     try:
                         _f.delete_async(GLib.PRIORITY_DEFAULT,None,_callbackd,[ff, 1])
                     except GLib.Error as E:
-                        _errors += E.message
+                        _errors += E.message+"\n"
                 except Exception as E:
                     _errors += str(E)
             else:
@@ -1435,7 +1446,7 @@ class WinPopover(Gtk.PopoverMenu):
                     try:
                         _f.delete_async(GLib.PRIORITY_DEFAULT,None,_callback,[ff, 0])
                     except GLib.Error as E:
-                        _errors += E.message
+                        _errors += E.message+"\n"
                 except Exception as E:
                     _errors += str(E)
         #
@@ -2209,7 +2220,8 @@ class RenDialog(Adw.Dialog):
             is_renamed = 0
             try:
                 oldname = os.path.join(self.dir_path, self.item_name)
-                os.rename(oldname, os.path.join(self.dir_path,newname))
+                # os.rename(oldname, os.path.join(self.dir_path,newname))
+                GLib.rename(oldname, os.path.join(self.dir_path,newname))
                 is_renamed = 1
             except Exception as E:
                 self._entry.grab_focus()
@@ -2222,12 +2234,25 @@ class RenDialog(Adw.Dialog):
                 return
             try:
                 ff = Gio.File.new_for_path(os.path.join(self.dir_path,newname))
-                ret = ff.make_directory(None)
-                if ret == True:
-                    self.close()
-                else:
-                    self.close()
-                    AlDial(self_main, FOLDERNEWERROR)
+                
+                def _callback(source_object, res, data):
+                    try:
+                        ret = source_object.make_directory_finish(res)
+                        if ret == True:
+                            self.close()
+                        else:
+                            self.close()
+                            AlDial(self_main, _lang.FOLDERNEWERROR)
+                    except GLib.Error as E:
+                        AlDial(self_main, E.message)
+                ff.make_directory_async(0, None, _callback, None)
+                ######
+                # ret = ff.make_directory(None)
+                # if ret == True:
+                    # self.close()
+                # else:
+                    # self.close()
+                    # AlDial(self_main, _lang.FOLDERNEWERROR)
             except Exception as E:
                 self.close()
                 AlDial(self_main, str(E))
