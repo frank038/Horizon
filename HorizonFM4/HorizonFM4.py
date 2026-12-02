@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-VERSION = "0.9.66 beta"
+VERSION = "0.9.67 beta"
 FMNAME = "Horizon"
 FMSITE = "https://github.com/frank038/Horizon"
 
@@ -17,7 +17,7 @@ from urllib.parse import unquote, quote
 import stat,shutil
 import time
 from threading import Thread, Event
-import subprocess
+# import subprocess
 from pathlib import Path
 import datetime
 import json
@@ -1058,10 +1058,16 @@ class WinPopover(Gtk.PopoverMenu):
             if os.path.isfile(_file) and os.access(_file, os.X_OK):
                 def _execute_file(action, param, _f, _p):
                     _p.popdown()
+                    # try:
+                        # subprocess.Popen([_f])
+                    # except Exception as E:
+                        # AlDial(self_main, str(E))
+                    ####
                     try:
-                        subprocess.Popen([_f])
-                    except Exception as E:
-                        AlDial(self_main, str(E))
+                        GLib.spawn_async([_f], standard_input=False, standard_output=False, standard_error=False)
+                    except GLib.Error as E:
+                        AlDial(self_main, E.message)
+                    
                 self.file_menu.append(_lang.FEXECUTE, 'win.Execute')
                 button_execute = Gio.SimpleAction(name="Execute", parameter_type=None, enabled=True)
                 button_execute.connect("activate", _execute_file, _file, self)
@@ -1129,11 +1135,17 @@ class WinPopover(Gtk.PopoverMenu):
                 f_script = os.path.join(SCRIPTS_DIRECTORY,el)
                 if not os.path.isdir(f_script) and os.access(f_script, os.X_OK):
                     try:
-                        ret = subprocess.check_output([os.path.join(SCRIPTS_DIRECTORY,el), "param"])
-                        # CODE: -1 do not check - 0 everytime - 1 one item - 2 more than one item - 3 one or more than one item - 99 background
-                        # LIST_OF_MIMETYES (only check the firs item): mimetypes separated with \n OR none (do not check)
-                        # # FILE_TYPE (only check the firs item): @ all - D directory - F file
-                        ret_list = ret.decode().rstrip().replace("\\n", "\n").split("\n")
+                        # ret = subprocess.check_output([os.path.join(SCRIPTS_DIRECTORY,el), "param"])
+                        # # CODE: -1 do not check - 0 everytime - 1 one item - 2 more than one item - 3 one or more than one item - 99 background
+                        # # LIST_OF_MIMETYES (only check the firs item): mimetypes separated with \n OR none (do not check)
+                        # # # FILE_TYPE (only check the firs item): @ all - D directory - F file
+                        # ret_list = ret.decode().rstrip().replace("\\n", "\n").split("\n")
+                        # _CODE = int(ret_list[0])
+                        #########
+                        pid, stdin_fd, stdout_fd, stderr_fd = GLib.spawn_async([os.path.join(SCRIPTS_DIRECTORY,el), "param"], standard_input=False, standard_output=True, standard_error=False)
+                        with os.fdopen(stdout_fd) as stdout:
+                            ret = stdout.read()
+                        ret_list = ret.rstrip().replace("\\n", "\n").split("\n")
                         _CODE = int(ret_list[0])
                         if _CODE == 99 and self._type != -99:
                             continue
@@ -1263,14 +1275,15 @@ class WinPopover(Gtk.PopoverMenu):
         _path = self._parent._path
         for el in self._parent.SELECTED_ITEMS:
             _list += os.path.join(_path, el)+"\n"
+        # try:
+            # # subprocess.run([_script, "{}".format(_list)])
+            # subprocess.Popen([_script, "{}".format(_list)])
+        # except:
+            # pass
         try:
-            # subprocess.run([_script, "{}".format(_list)])
-            subprocess.Popen([_script, "{}".format(_list)])
-            # ret = GLib.spawn_sync(None, [_script, "{}".format(_list), "&"], None, GLib.SpawnFlags.DEFAULT, None, None)
-            # if ret[0] == False:
-                # AlDial(self_main, _lang.FAPPERROR)
-        except:
-            pass
+            GLib.spawn_async([_script, "{}".format(_list)], standard_input=False, standard_output=False, standard_error=False)
+        except GLib.Error as E:
+            AlDial(self_main, E.message)
         
     def on_property(self, action, param):
         if self._type > 0:
@@ -2793,7 +2806,7 @@ class MainWindow(Adw.ApplicationWindow):
                 return 0
         return 0
     
-    def device_get_size(self, _dev, _parent=None):
+    def device_get_size222(self, _dev, _parent=None):
         if _parent == None:
             device_size = subprocess.check_output(["cat", "/sys/block/{}/size".format(os.path.basename(_dev))])
             return convert_size(int(device_size.decode().strip("\n"))*512)
@@ -2801,6 +2814,22 @@ class MainWindow(Adw.ApplicationWindow):
             device_size = subprocess.check_output(["cat", "/sys/block/{}/{}/size".format(os.path.basename(_parent), os.path.basename(_dev))])
             return convert_size(int(device_size.decode().strip("\n"))*512)
         return 0
+    
+    def device_get_size(self, _dev, _parent=None):
+        try:
+            _CAT = shutil.which("cat")
+            if _parent == None:
+                pid, stdin_fd, stdout_fd, stderr_fd = GLib.spawn_async([_CAT, "/sys/block/{}/size".format(os.path.basename(_dev))], standard_input=False, standard_output=True, standard_error=False)
+                with os.fdopen(stdout_fd) as stdout:
+                    device_size = stdout.read()
+                return convert_size(int(device_size.strip())*512)
+            else:
+                pid, stdin_fd, stdout_fd, stderr_fd = GLib.spawn_async([_CAT, "/sys/block/{}/{}/size".format(os.path.basename(_parent), os.path.basename(_dev))], standard_input=False, standard_output=True, standard_error=False)
+                with os.fdopen(stdout_fd) as stdout:
+                    device_size = stdout.read()
+                return convert_size(int(device_size.strip())*512)
+        except:
+            return 0
     
     def on_add_device(self, client, action, device):
         target_device = device.get_device_file()
@@ -4086,13 +4115,21 @@ class ScrolWin(Gtk.ScrolledWindow):
         try:
             TERMINAL2 = shutil.which(TERMINAL)
             if TERMINAL_ARG[-1] == "=":
-                subprocess.Popen([TERMINAL, "{}{}".format(TERMINAL_ARG,_path)])
-                # ret = GLib.spawn_sync(None, [TERMINAL2, "{}{}".format(TERMINAL_ARG, _path)], None, GLib.SpawnFlags.DEFAULT, None, None)
+                # subprocess.Popen([TERMINAL, "{}{}".format(TERMINAL_ARG,_path)])
+                # # ret = GLib.spawn_sync(None, [TERMINAL2, "{}{}".format(TERMINAL_ARG, _path)], None, GLib.SpawnFlags.DEFAULT, None, None)
+                try:
+                    GLib.spawn_async([TERMINAL, "{}{}".format(TERMINAL_ARG,_path)], standard_input=False, standard_output=False, standard_error=False)
+                except GLib.Error as E:
+                    AlDial(self_main, E.message)
             else:
-                subprocess.Popen([TERMINAL, TERMINAL_ARG, _path])
-                # ret = GLib.spawn_sync(None, [TERMINAL2, TERMINAL_ARG, _path], None, GLib.SpawnFlags.DEFAULT, None, None)
-            # if ret[0] == False:
-                # AlDial(self_main, _lang.FAPPERROR)
+                # subprocess.Popen([TERMINAL, TERMINAL_ARG, _path])
+                # # ret = GLib.spawn_sync(None, [TERMINAL2, TERMINAL_ARG, _path], None, GLib.SpawnFlags.DEFAULT, None, None)
+            # # if ret[0] == False:
+                # # AlDial(self_main, _lang.FAPPERROR)
+                try:
+                    GLib.spawn_async([TERMINAL, TERMINAL_ARG, _path], standard_input=False, standard_output=False, standard_error=False)
+                except GLib.Error as E:
+                    AlDial(self_main, E.message)
         except Exception as E:
             AlDial(self_main, str(E))
         
