@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-VERSION = "0.9.67 beta"
+VERSION = "0.9.68 beta"
 FMNAME = "Horizon"
 FMSITE = "https://github.com/frank038/Horizon"
 
@@ -2710,7 +2710,7 @@ class MainWindow(Adw.ApplicationWindow):
                         _fc.lbl.mount_path = mount_path
                     break
                 else:
-                    _fc = self.volume_box.get_next_sibling()
+                    _fc = _fc.get_next_sibling()
         #
         if mount_path != None and os.path.exists(mount_path):
             sw = ScrolWin(mount_path, self)
@@ -2721,20 +2721,18 @@ class MainWindow(Adw.ApplicationWindow):
     
     # the device has been mounted - set the mount path
     def on_mount_added(self, _vm, _mount):
-        self.STARTING_MOUNTS_LIST.append([_mount.get_default_location().get_path(), self.find_mount_device(_mount.get_default_location().get_path()), _mount.can_eject(), _mount])
+        # self.STARTING_MOUNTS_LIST.append([_mount.get_default_location().get_path(), self.find_mount_device(_mount.get_default_location().get_path()), _mount.can_eject(), _mount])
+        target_device = self.find_mount_device(_mount.get_default_location().get_path())
+        self.STARTING_MOUNTS_LIST.append([_mount.get_default_location().get_path(), target_device, _mount.can_eject(), _mount])
         mount_gfile = _mount.get_root()
         # the mount point
         mount_path = mount_gfile.get_path()
-        target_device = self.find_mount_device(mount_path)
+        # target_device = self.find_mount_device(mount_path)
         #
         _fc = self.volume_box.get_first_child()
         if _fc == None:
             return
-        # i = 0
         while _fc != None:
-            # i += 1
-            # if i == 20:
-                # break
             if _fc._device == target_device:
                 _fc.lbl.add_css_class("mydeviceclass")
                 _mount._lbl = _fc.lbl
@@ -2749,7 +2747,7 @@ class MainWindow(Adw.ApplicationWindow):
                         self.add_eject_btn(_fc)
                 break
             else:
-                _fc = self.volume_box.get_next_sibling()
+                _fc = _fc.get_next_sibling()
     
     # _mount is gio.mount
     # the device has been unmounted
@@ -2806,14 +2804,14 @@ class MainWindow(Adw.ApplicationWindow):
                 return 0
         return 0
     
-    def device_get_size222(self, _dev, _parent=None):
-        if _parent == None:
-            device_size = subprocess.check_output(["cat", "/sys/block/{}/size".format(os.path.basename(_dev))])
-            return convert_size(int(device_size.decode().strip("\n"))*512)
-        else:
-            device_size = subprocess.check_output(["cat", "/sys/block/{}/{}/size".format(os.path.basename(_parent), os.path.basename(_dev))])
-            return convert_size(int(device_size.decode().strip("\n"))*512)
-        return 0
+    # def device_get_size222(self, _dev, _parent=None):
+        # if _parent == None:
+            # device_size = subprocess.check_output(["cat", "/sys/block/{}/size".format(os.path.basename(_dev))])
+            # return convert_size(int(device_size.decode().strip("\n"))*512)
+        # else:
+            # device_size = subprocess.check_output(["cat", "/sys/block/{}/{}/size".format(os.path.basename(_parent), os.path.basename(_dev))])
+            # return convert_size(int(device_size.decode().strip("\n"))*512)
+        # return 0
     
     def device_get_size(self, _dev, _parent=None):
         try:
@@ -2850,16 +2848,11 @@ class MainWindow(Adw.ApplicationWindow):
             _fc = self.volume_box.get_first_child()
             if _fc == None:
                 return
-            # i = 0
             while _fc != None:
-                # i += 1
-                # if i == 20:
-                    # break
                 if _fc._device == parent_device:
                     self.volume_box.remove(_fc)
                     break
-                else:
-                    _fc = self.volume_box.get_next_sibling()
+                _fc = _fc.get_next_sibling()
         if 1:
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
             box.set_hexpand(True)
@@ -2999,7 +2992,7 @@ class MainWindow(Adw.ApplicationWindow):
                         pass
                     break
                 else:
-                    _fc = self.volume_box.get_next_sibling()
+                    _fc = _fc.get_next_sibling()
         # change: 1) name 2) mounted 3) unmounted
         elif action == "change":
             target_device = device.get_device_file()
@@ -3040,7 +3033,7 @@ class MainWindow(Adw.ApplicationWindow):
                         pass
                     break
                 else:
-                    _fc = self.volume_box.get_next_sibling()
+                    _fc = _fc.get_next_sibling()
     
     # target_device e.g.: /dev/sdb1
     def udisk_mount_device(self, _w, box):
